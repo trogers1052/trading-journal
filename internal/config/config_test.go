@@ -49,8 +49,8 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.DBUser != "trader" {
 		t.Errorf("DBUser = %q, want %q", cfg.DBUser, "trader")
 	}
-	if cfg.DBPassword != "REDACTED_PASSWORD" {
-		t.Errorf("DBPassword = %q, want %q", cfg.DBPassword, "REDACTED_PASSWORD")
+	if cfg.DBPassword != "" {
+		t.Errorf("DBPassword = %q, want %q", cfg.DBPassword, "")
 	}
 	if cfg.DBName != "trading_platform" {
 		t.Errorf("DBName = %q, want %q", cfg.DBName, "trading_platform")

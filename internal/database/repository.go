@@ -331,6 +331,9 @@ func (r *Repository) ClosePosition(positionID int64, exitTrade *models.Trade) er
 	if err != nil {
 		return err
 	}
+	if position == nil {
+		return fmt.Errorf("cannot close position %d: not found", positionID)
+	}
 
 	// Sum entry fees from all buy trades linked to this position
 	var entryFees float64
@@ -774,6 +777,9 @@ func (r *Repository) closePositionWithTx(tx *sql.Tx, positionID int64, exitTrade
 	position, err := r.GetPositionByID(positionID)
 	if err != nil {
 		return err
+	}
+	if position == nil {
+		return fmt.Errorf("cannot close position %d: not found", positionID)
 	}
 
 	var entryFees float64

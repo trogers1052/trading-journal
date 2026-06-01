@@ -45,6 +45,24 @@ func NewBot(token string, chatID int64) (*Bot, error) {
 	}, nil
 }
 
+// NewBotWithClient creates a Bot using a custom API endpoint and HTTP client.
+// This is useful for routing through a proxy or a non-default Bot API server,
+// and lets the Telegram transport be substituted (e.g. in tests) without
+// changing call sites. apiEndpoint must be a printf-style template accepting
+// the token and method (e.g. "https://api.telegram.org/bot%s/%s").
+func NewBotWithClient(token, apiEndpoint string, client tgbotapi.HTTPClient, chatID int64) (*Bot, error) {
+	api, err := tgbotapi.NewBotAPIWithClient(token, apiEndpoint, client)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create bot: %w", err)
+	}
+
+	return &Bot{
+		api:           api,
+		chatID:        chatID,
+		activePrompts: make(map[int64]*models.JournalPromptState),
+	}, nil
+}
+
 // SetJournalCompleteCallback sets the callback for when a journal entry is complete
 func (b *Bot) SetJournalCompleteCallback(cb JournalCompleteCallback) {
 	b.onJournalComplete = cb
