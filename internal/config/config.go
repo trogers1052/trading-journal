@@ -2,9 +2,9 @@ package config
 
 import (
 	"fmt"
-	"os"
-	"strconv"
 	"strings"
+
+	"github.com/trogers1052/trading-go-commons/env"
 )
 
 // Config holds all configuration for the trading journal service
@@ -38,28 +38,31 @@ type Config struct {
 func Load() (*Config, error) {
 	cfg := &Config{
 		// Kafka
-		KafkaBrokers:       strings.Split(getEnv("KAFKA_BROKERS", "localhost:19092"), ","),
-		KafkaConsumerGroup: getEnv("KAFKA_CONSUMER_GROUP", "trading-journal"),
-		KafkaOrdersTopic:   getEnv("KAFKA_ORDERS_TOPIC", "trading.orders"),
+		// strings.Split preserves the original comma-split semantics (a single
+		// empty element for an empty value would never occur here because the
+		// default is non-empty and env.String returns the default when unset).
+		KafkaBrokers:       strings.Split(env.String("KAFKA_BROKERS", "localhost:19092"), ","),
+		KafkaConsumerGroup: env.String("KAFKA_CONSUMER_GROUP", "trading-journal"),
+		KafkaOrdersTopic:   env.String("KAFKA_ORDERS_TOPIC", "trading.orders"),
 
 		// Database
-		DBHost:     getEnv("DB_HOST", "localhost"),
-		DBPort:     getEnvInt("DB_PORT", 5432),
-		DBUser:     getEnv("DB_USER", "trader"),
-		DBPassword: getEnv("DB_PASSWORD", ""),
-		DBName:     getEnv("DB_NAME", "trading_platform"),
+		DBHost:     env.String("DB_HOST", "localhost"),
+		DBPort:     env.Int("DB_PORT", 5432),
+		DBUser:     env.String("DB_USER", "trader"),
+		DBPassword: env.String("DB_PASSWORD", ""),
+		DBName:     env.String("DB_NAME", "trading_platform"),
 
 		// Telegram
-		TelegramBotToken: getEnv("TELEGRAM_JOURNAL_BOT_TOKEN", ""),
-		TelegramChatID:   getEnvInt64("TELEGRAM_JOURNAL_CHAT_ID", 0),
+		TelegramBotToken: env.String("TELEGRAM_JOURNAL_BOT_TOKEN", ""),
+		TelegramChatID:   env.Int64("TELEGRAM_JOURNAL_CHAT_ID", 0),
 
 		// Redis
-		RedisAddr:     getEnv("REDIS_ADDR", "localhost:6379"),
-		RedisPassword: getEnv("REDIS_PASSWORD", ""),
-		RedisDB:       getEnvInt("REDIS_DB", 0),
+		RedisAddr:     env.String("REDIS_ADDR", "localhost:6379"),
+		RedisPassword: env.String("REDIS_PASSWORD", ""),
+		RedisDB:       env.Int("REDIS_DB", 0),
 
 		// Journal settings
-		JournalPromptTimeout: getEnvInt("JOURNAL_PROMPT_TIMEOUT", 60),
+		JournalPromptTimeout: env.Int("JOURNAL_PROMPT_TIMEOUT", 60),
 	}
 
 	// Validate required fields
@@ -79,29 +82,4 @@ func (c *Config) DSN() string {
 		"host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
 		c.DBHost, c.DBPort, c.DBUser, c.DBPassword, c.DBName,
 	)
-}
-
-func getEnv(key, defaultValue string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return defaultValue
-}
-
-func getEnvInt(key string, defaultValue int) int {
-	if value := os.Getenv(key); value != "" {
-		if intValue, err := strconv.Atoi(value); err == nil {
-			return intValue
-		}
-	}
-	return defaultValue
-}
-
-func getEnvInt64(key string, defaultValue int64) int64 {
-	if value := os.Getenv(key); value != "" {
-		if intValue, err := strconv.ParseInt(value, 10, 64); err == nil {
-			return intValue
-		}
-	}
-	return defaultValue
 }

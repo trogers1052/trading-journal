@@ -3,12 +3,10 @@ package main
 import (
 	"context"
 	"log"
-	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
+	"github.com/trogers1052/trading-go-commons/httpserver"
 	"github.com/trogers1052/trading-journal/internal/config"
 	"github.com/trogers1052/trading-journal/internal/database"
 	"github.com/trogers1052/trading-journal/internal/kafka"
@@ -32,17 +30,10 @@ func main() {
 	if healthPort == "" {
 		healthPort = "8080"
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("ok")) //nolint:errcheck
-	})
-	healthServer := &http.Server{
-		Addr:    ":" + healthPort,
-		Handler: mux,
-	}
+	healthServer := httpserver.NewHealthServer(":" + healthPort)
+	healthErrCh := healthServer.Start()
 	go func() {
-		if err := healthServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := <-healthErrCh; err != nil {
 			log.Printf("Health server error: %v", err)
 		}
 	}()
@@ -103,8 +94,12 @@ func main() {
 	// Set up trade handler
 	consumer.SetTradeHandler(journalService.HandleTradeEvent)
 
-	// Create context with cancellation — all long-running goroutines use this
-	ctx, cancel := context.WithCancel(context.Background())
+	// Create context with cancellation — all long-running goroutines use this.
+	// The context is cancelled on SIGINT/SIGTERM (via SignalContext) or by the
+	// explicit cancel() below during graceful shutdown.
+	signalCtx, stopSignals := httpserver.SignalContext()
+	defer stopSignals()
+	ctx, cancel := context.WithCancel(signalCtx)
 
 	// Start Telegram bot
 	if err := bot.Start(ctx); err != nil {
@@ -153,11 +148,9 @@ func main() {
 	})
 
 	// ---- Wait for OS shutdown signal (SIGINT / SIGTERM) ----
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-sigChan
+	<-signalCtx.Done()
 
-	log.Printf("Received signal %v — initiating graceful shutdown (timeout %s)...", sig, shutdownTimeout)
+	log.Printf("Received shutdown signal — initiating graceful shutdown (timeout %s)...", shutdownTimeout)
 
 	// Stop accepting new work immediately
 	catchupTimer.Stop()

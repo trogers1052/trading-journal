@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"runtime"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
+	"github.com/trogers1052/trading-go-commons/redisx"
 	"github.com/trogers1052/trading-journal/internal/metrics"
 )
 
@@ -17,17 +19,24 @@ type Client struct {
 }
 
 // NewClient creates a Redis client. Returns nil if addr is empty.
+//
+// Timeouts are set explicitly (rather than relying on redisx defaults) to
+// preserve this service's original, tighter values: risk-metric snapshots must
+// never block trade recording.
 func NewClient(addr, password string, db int) *Client {
 	if addr == "" {
 		return nil
 	}
-	rdb := goredis.NewClient(&goredis.Options{
+	rdb := redisx.NewClient(redisx.Options{
 		Addr:         addr,
 		Password:     password,
 		DB:           db,
 		ReadTimeout:  2 * time.Second,
 		WriteTimeout: 2 * time.Second,
 		DialTimeout:  3 * time.Second,
+		// Match go-redis's original default pool size (10 * GOMAXPROCS). redisx
+		// would otherwise impose a default of 5, which would shrink the pool.
+		PoolSize: 10 * runtime.GOMAXPROCS(0),
 	})
 	return &Client{rdb: rdb}
 }
