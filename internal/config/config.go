@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/trogers1052/trading-go-commons/env"
 )
@@ -38,10 +37,10 @@ type Config struct {
 func Load() (*Config, error) {
 	cfg := &Config{
 		// Kafka
-		// strings.Split preserves the original comma-split semantics (a single
-		// empty element for an empty value would never occur here because the
-		// default is non-empty and env.String returns the default when unset).
-		KafkaBrokers:       strings.Split(env.String("KAFKA_BROKERS", "localhost:19092"), ","),
+		// StringSliceRaw preserves the original strings.Split semantics: no
+		// trimming, no dropping of empty elements, and the default returned
+		// verbatim when the variable is unset or empty.
+		KafkaBrokers:       env.StringSliceRaw("KAFKA_BROKERS", []string{"localhost:19092"}, ","),
 		KafkaConsumerGroup: env.String("KAFKA_CONSUMER_GROUP", "trading-journal"),
 		KafkaOrdersTopic:   env.String("KAFKA_ORDERS_TOPIC", "trading.orders"),
 

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"runtime"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
@@ -34,9 +33,8 @@ func NewClient(addr, password string, db int) *Client {
 		ReadTimeout:  2 * time.Second,
 		WriteTimeout: 2 * time.Second,
 		DialTimeout:  3 * time.Second,
-		// Match go-redis's original default pool size (10 * GOMAXPROCS). redisx
-		// would otherwise impose a default of 5, which would shrink the pool.
-		PoolSize: 10 * runtime.GOMAXPROCS(0),
+		// PoolSize is left at zero so redisx (v0.2.0+) passes it through to
+		// go-redis, which applies its own default (10 * GOMAXPROCS).
 	})
 	return &Client{rdb: rdb}
 }
