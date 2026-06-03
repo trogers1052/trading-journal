@@ -382,17 +382,24 @@ func (r *Repository) ClosePosition(positionID int64, exitTrade *models.Trade) er
 	return err
 }
 
-// GetPositionByID retrieves a position by ID
-func (r *Repository) GetPositionByID(id int64) (*models.Position, error) {
-	query := `
-		SELECT id, symbol, entry_order_id, exit_order_id, entry_price, exit_price,
-		       quantity, entry_date, exit_date, realized_pl, realized_pl_pct, holding_days, status, created_at
-		FROM journal_positions
-		WHERE id = $1
-	`
+// rowQuerier abstracts *sql.DB and *sql.Tx so position reads can run against
+// either the connection pool or an open transaction.
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
 
+const positionByIDQuery = `
+	SELECT id, symbol, entry_order_id, exit_order_id, entry_price, exit_price,
+	       quantity, entry_date, exit_date, realized_pl, realized_pl_pct, holding_days, status, created_at
+	FROM journal_positions
+	WHERE id = $1
+`
+
+// scanPositionByID runs the position-by-id query against the given querier
+// (pool or tx) and scans the result. Returns (nil, nil) when no row exists.
+func scanPositionByID(q rowQuerier, id int64) (*models.Position, error) {
 	position := &models.Position{}
-	err := r.db.QueryRow(query, id).Scan(
+	err := q.QueryRow(positionByIDQuery, id).Scan(
 		&position.ID,
 		&position.Symbol,
 		&position.EntryOrderID,
@@ -413,6 +420,17 @@ func (r *Repository) GetPositionByID(id int64) (*models.Position, error) {
 		return nil, nil
 	}
 	return position, err
+}
+
+// GetPositionByID retrieves a position by ID using the connection pool.
+func (r *Repository) GetPositionByID(id int64) (*models.Position, error) {
+	return scanPositionByID(r.db, id)
+}
+
+// getPositionByIDTx retrieves a position by ID within an open transaction so
+// the read sees uncommitted state and participates in row locking.
+func getPositionByIDTx(tx *sql.Tx, id int64) (*models.Position, error) {
+	return scanPositionByID(tx, id)
 }
 
 // GetClosedPositionsWithoutJournal returns closed positions that don't have journal entries
@@ -774,7 +792,7 @@ func (r *Repository) createPositionWithTx(tx *sql.Tx, trade *models.Trade, riskM
 
 // closePositionWithTx is the transactional variant of ClosePosition.
 func (r *Repository) closePositionWithTx(tx *sql.Tx, positionID int64, exitTrade *models.Trade) error {
-	position, err := r.GetPositionByID(positionID)
+	position, err := getPositionByIDTx(tx, positionID)
 	if err != nil {
 		return err
 	}

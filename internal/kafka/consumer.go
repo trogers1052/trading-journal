@@ -149,8 +149,14 @@ func (h *consumerGroupHandler) ConsumeClaim(session sarama.ConsumerGroupSession,
 						event.Data.AveragePrice, event.Data.OrderID, message.Offset)
 					metrics.TradesConsumed.WithLabelValues(event.Data.Side).Inc()
 					if err := h.consumer.tradeHandler(ctx, &event); err != nil {
-						log.Printf("Failed to handle trade event: %v", err)
-						continue
+						// Mark the message after a failed handle (fall through to
+						// MarkMessage below) so a poison/failing event is not
+						// reprocessed in an infinite loop, blocking the partition.
+						// There is no dead-letter sink here; the error is logged
+						// and the offset advances. ErrDuplicateTrade is already
+						// handled as a no-op inside the handler.
+						log.Printf("Failed to handle trade event (offset=%d order_id=%s): %v — marking and advancing",
+							message.Offset, event.Data.OrderID, err)
 					}
 				} else {
 					log.Printf("Ignoring non-trade event: %s (offset=%d)", event.EventType, message.Offset)

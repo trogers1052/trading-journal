@@ -219,6 +219,60 @@ func TestBot_StartJournalPrompt(t *testing.T) {
 	}
 }
 
+// TestBot_StartJournalPrompt_LockNotHeldDuringIO verifies that StartJournalPrompt
+// releases promptsMu before the readability sleep and the blocking Telegram
+// sends. The state mutation (registering the active prompt) happens under the
+// lock and is visible immediately, but a concurrent lock acquisition must not
+// block for the ~500ms sleep + network duration.
+func TestBot_StartJournalPrompt_LockNotHeldDuringIO(t *testing.T) {
+	b, _ := newTestBot(t)
+	pos := &models.Position{
+		ID:            42,
+		Symbol:        "MSFT",
+		EntryPrice:    100,
+		ExitPrice:     f64(105),
+		Quantity:      10,
+		RealizedPL:    f64(50),
+		RealizedPLPct: f64(5),
+		HoldingDays:   iptr(3),
+	}
+
+	done := make(chan struct{})
+	go func() {
+		b.StartJournalPrompt(pos)
+		close(done)
+	}()
+
+	// The active prompt is registered under the lock and must become visible
+	// well before StartJournalPrompt finishes its 500ms sleep + sends.
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if b.HasActivePrompt() { // takes promptsMu.RLock — must not block on IO
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !b.HasActivePrompt() {
+		t.Fatal("active prompt not visible while StartJournalPrompt is in its sleep/network phase — lock likely held across IO")
+	}
+
+	// A lock-taking call must return promptly even though StartJournalPrompt is
+	// still sleeping/sending. If the lock were held across IO, this would block
+	// until done closes (~500ms+).
+	lockReturned := make(chan struct{})
+	go func() {
+		_ = b.HasActivePrompt()
+		close(lockReturned)
+	}()
+	select {
+	case <-lockReturned:
+	case <-time.After(150 * time.Millisecond):
+		t.Fatal("HasActivePrompt blocked — promptsMu is held across sleep/network IO")
+	}
+
+	<-done
+}
+
 func TestBot_FullJournalFlow(t *testing.T) {
 	b, _ := newTestBot(t)
 
@@ -242,15 +296,15 @@ func TestBot_FullJournalFlow(t *testing.T) {
 
 	// Walk every step. The flow order matches models.Step* constants.
 	responses := []string{
-		"breakout setup",  // entry_reasoning
-		"target hit",      // exit_reasoning
-		"patience",        // what_worked
-		"sizing",          // what_didnt_work
-		"trust the plan",  // lessons_learned
-		"calm",            // emotional_state
-		"yes",             // would_repeat
-		"5",               // rating
-		"clean trade",     // notes
+		"breakout setup", // entry_reasoning
+		"target hit",     // exit_reasoning
+		"patience",       // what_worked
+		"sizing",         // what_didnt_work
+		"trust the plan", // lessons_learned
+		"calm",           // emotional_state
+		"yes",            // would_repeat
+		"5",              // rating
+		"clean trade",    // notes
 	}
 	for _, r := range responses {
 		st := b.activePrompts[42]

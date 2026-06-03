@@ -20,10 +20,10 @@ type fakeSession struct {
 	marked int
 }
 
-func (f *fakeSession) Claims() map[string][]int32 { return nil }
-func (f *fakeSession) MemberID() string           { return "test-member" }
-func (f *fakeSession) GenerationID() int32         { return 1 }
-func (f *fakeSession) MarkOffset(string, int32, int64, string) {}
+func (f *fakeSession) Claims() map[string][]int32               { return nil }
+func (f *fakeSession) MemberID() string                         { return "test-member" }
+func (f *fakeSession) GenerationID() int32                      { return 1 }
+func (f *fakeSession) MarkOffset(string, int32, int64, string)  {}
 func (f *fakeSession) Commit()                                  {}
 func (f *fakeSession) ResetOffset(string, int32, int64, string) {}
 func (f *fakeSession) MarkMessage(*sarama.ConsumerMessage, string) {
@@ -179,10 +179,38 @@ func TestConsumeClaim_HandlerError(t *testing.T) {
 	}}
 	h := &consumerGroupHandler{consumer: c, ready: make(chan bool)}
 
-	// On handler error the loop `continue`s WITHOUT marking the message.
+	// On handler error the message is logged and STILL marked, so a poison
+	// event cannot be reprocessed forever and block the partition.
 	sess := runClaim(t, h, [][]byte{msgBytes(t, validTradeEvent())})
-	if sess.marked != 0 {
-		t.Fatalf("message should not be marked on handler error, got %d", sess.marked)
+	if sess.marked != 1 {
+		t.Fatalf("message should be marked on handler error to avoid infinite reprocessing, got %d", sess.marked)
+	}
+}
+
+func TestConsumeClaim_HandlerError_DoesNotBlockSubsequent(t *testing.T) {
+	// A failing message must not prevent the next message from being processed
+	// and marked. Before the fix, the failing message was never marked and the
+	// loop continued, which in real consumption re-delivers the same offset.
+	var handled int
+	c := &Consumer{tradeHandler: func(_ context.Context, _ *models.TradeEvent) error {
+		handled++
+		if handled == 1 {
+			return context.DeadlineExceeded // first message fails
+		}
+		return nil // second message succeeds
+	}}
+	h := &consumerGroupHandler{consumer: c, ready: make(chan bool)}
+
+	first := validTradeEvent()
+	second := validTradeEvent()
+	second.Data.OrderID = "o-2"
+
+	sess := runClaim(t, h, [][]byte{msgBytes(t, first), msgBytes(t, second)})
+	if handled != 2 {
+		t.Fatalf("both messages should be handled, got %d", handled)
+	}
+	if sess.marked != 2 {
+		t.Fatalf("both messages should be marked (failed + succeeded), got %d", sess.marked)
 	}
 }
 

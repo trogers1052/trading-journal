@@ -19,14 +19,14 @@ type JournalCompleteCallback func(entry *models.JournalEntry) error
 
 // Bot handles Telegram interactions for journaling
 type Bot struct {
-	api                   *tgbotapi.BotAPI
-	chatID                int64
-	activePrompts         map[int64]*models.JournalPromptState // positionID -> state
-	promptsMu             sync.RWMutex
-	onJournalComplete     JournalCompleteCallback
-	updates               tgbotapi.UpdatesChannel
-	ctx                   context.Context
-	cancel                context.CancelFunc
+	api               *tgbotapi.BotAPI
+	chatID            int64
+	activePrompts     map[int64]*models.JournalPromptState // positionID -> state
+	promptsMu         sync.RWMutex
+	onJournalComplete JournalCompleteCallback
+	updates           tgbotapi.UpdatesChannel
+	ctx               context.Context
+	cancel            context.CancelFunc
 }
 
 // NewBot creates a new Telegram bot
@@ -202,11 +202,12 @@ func (b *Bot) handleCommand(msg *tgbotapi.Message) {
 
 // StartJournalPrompt begins a journal prompt sequence for a closed position
 func (b *Bot) StartJournalPrompt(position *models.Position) {
+	// The lock guards only the in-memory activePrompts state. It must NOT be
+	// held across the sleep and blocking Telegram sends below, otherwise every
+	// other prompt operation stalls for the duration of network I/O.
 	b.promptsMu.Lock()
-	defer b.promptsMu.Unlock()
-
-	// Check if already prompting for this position
 	if _, exists := b.activePrompts[position.ID]; exists {
+		b.promptsMu.Unlock()
 		return
 	}
 
@@ -220,6 +221,7 @@ func (b *Bot) StartJournalPrompt(position *models.Position) {
 	}
 
 	b.activePrompts[position.ID] = state
+	b.promptsMu.Unlock()
 
 	// Send the position summary first
 	b.sendPositionSummary(position)

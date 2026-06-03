@@ -20,11 +20,11 @@ import (
 type JournalService struct {
 	repo             *database.Repository
 	bot              *telegram.Bot
-	redisClient      *tjredis.Client  // Optional — nil if Redis unavailable
+	redisClient      *tjredis.Client    // Optional — nil if Redis unavailable
 	pendingPositions []*models.Position // Queue of positions needing journal entries
 	catchupMode      bool               // True during startup Kafka replay - suppresses notifications
 	mu               sync.Mutex
-	symbolMu         sync.Map           // Per-symbol mutexes to prevent concurrent buy+sell races
+	symbolMu         sync.Map // Per-symbol mutexes to prevent concurrent buy+sell races
 }
 
 // NewJournalService creates a new journal service.
