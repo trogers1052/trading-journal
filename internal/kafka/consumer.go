@@ -6,7 +6,6 @@ import (
 	"log"
 	"sync"
 
-	"github.com/IBM/sarama"
 	commonskafka "github.com/trogers1052/trading-go-commons/kafka"
 
 	"github.com/trogers1052/trading-journal/internal/metrics"
@@ -16,7 +15,7 @@ import (
 // TradeHandler is called when a trade event is received
 type TradeHandler func(ctx context.Context, event *models.TradeEvent) error
 
-// Consumer wraps the shared trading-go-commons sarama-based consumer group for
+// Consumer wraps the shared trading-go-commons kafka-go-based consumer group for
 // Kafka consumption of trade events on the orders topic.
 //
 // It consumes the orders topic from the oldest offset (to catch all historical
@@ -34,9 +33,9 @@ type Consumer struct {
 }
 
 // NewConsumer creates a new Kafka consumer joined to groupID and subscribed to
-// ordersTopic. It preserves the previous sarama configuration: start from the
-// oldest offset (catch all trades on a fresh group), protocol version V2_8_0_0,
-// and a mark-and-continue handler-error policy.
+// ordersTopic. It preserves the previous configuration: start from the oldest
+// offset (catch all trades on a fresh group) and a mark-and-continue
+// handler-error policy.
 func NewConsumer(brokers []string, groupID, ordersTopic string) (*Consumer, error) {
 	c := &Consumer{
 		ordersTopic: ordersTopic,
@@ -47,9 +46,8 @@ func NewConsumer(brokers []string, groupID, ordersTopic string) (*Consumer, erro
 		groupID,
 		[]string{ordersTopic},
 		c.handleMessage,
-		commonskafka.WithInitialOffset(sarama.OffsetOldest),
+		commonskafka.WithInitialOffset(commonskafka.OffsetOldest),
 		commonskafka.WithOnError(commonskafka.MarkAndContinue),
-		commonskafka.WithConsumerVersion(sarama.V2_8_0_0),
 	)
 	if err != nil {
 		return nil, err

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/IBM/sarama"
+	commonskafka "github.com/trogers1052/trading-go-commons/kafka"
 	testkit "github.com/trogers1052/trading-testkit"
 
 	"github.com/trogers1052/trading-journal/internal/models"
@@ -24,11 +24,9 @@ func TestConsumer_EndToEnd(t *testing.T) {
 	rc.CreateTopic(t, topic, 1)
 
 	// Produce a valid trade event.
-	cfg := sarama.NewConfig()
-	cfg.Producer.Return.Successes = true
-	producer, err := sarama.NewSyncProducer([]string{rc.Brokers}, cfg)
+	producer, err := commonskafka.NewProducer([]string{rc.Brokers})
 	if err != nil {
-		t.Fatalf("NewSyncProducer: %v", err)
+		t.Fatalf("NewProducer: %v", err)
 	}
 	defer producer.Close()
 
@@ -49,11 +47,8 @@ func TestConsumer_EndToEnd(t *testing.T) {
 		},
 	}
 	payload, _ := json.Marshal(event)
-	if _, _, err := producer.SendMessage(&sarama.ProducerMessage{
-		Topic: topic,
-		Value: sarama.ByteEncoder(payload),
-	}); err != nil {
-		t.Fatalf("SendMessage: %v", err)
+	if err := producer.Publish(context.Background(), topic, nil, payload); err != nil {
+		t.Fatalf("Publish: %v", err)
 	}
 
 	// Wire up the consumer.
@@ -92,17 +87,14 @@ func TestConsumer_EndToEnd(t *testing.T) {
 	}
 }
 
-func TestNewConsumer_BadBroker(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping in short mode")
-	}
-	// An unroutable broker address should fail fast at construction (metadata
-	// fetch), exercising NewConsumer's error path.
-	cfg := sarama.NewConfig()
-	cfg.Net.DialTimeout = 500 * time.Millisecond
-	cfg.Metadata.Retry.Max = 0
-	_, err := NewConsumer([]string{"127.0.0.1:1"}, "g", "trading.orders")
+func TestNewConsumer_NoBrokers(t *testing.T) {
+	// Construction must fail fast when no broker is supplied. Under kafka-go the
+	// consumer group connects lazily (no metadata round-trip at construction), so
+	// an unreachable-but-syntactically-valid broker no longer errors at
+	// NewConsumer time; the deterministic construction-error path is an empty
+	// broker list, which the shared NewConsumerGroup rejects.
+	_, err := NewConsumer(nil, "g", "trading.orders")
 	if err == nil {
-		t.Fatal("expected error for unreachable broker")
+		t.Fatal("expected error when no brokers are supplied")
 	}
 }
