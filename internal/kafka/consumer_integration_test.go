@@ -14,7 +14,8 @@ import (
 
 // TestConsumer_EndToEnd starts a real Redpanda (Kafka-compatible) broker,
 // produces a TRADE_DETECTED event, and verifies the Consumer wiring
-// (NewConsumer → Start → ConsumeClaim → handler → Close) delivers it.
+// (NewConsumer → Start → shared ConsumerGroup.Run → handleMessage →
+// tradeHandler → Close) delivers it round-trip.
 //
 // Skipped with -short via testkit.NewRedpandaContainer.
 func TestConsumer_EndToEnd(t *testing.T) {

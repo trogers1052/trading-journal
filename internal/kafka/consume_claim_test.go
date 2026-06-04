@@ -6,40 +6,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/IBM/sarama"
+	commonskafka "github.com/trogers1052/trading-go-commons/kafka"
 
 	"github.com/trogers1052/trading-journal/internal/models"
 )
 
 // ---------------------------------------------------------------------------
-// Fake sarama session + claim
+// Handler-level tests
+//
+// Message marking is now owned by the shared trading-go-commons ConsumerGroup
+// (MarkAndContinue policy): the handler returning nil tells the group to mark
+// (advance) the offset. The previous always-mark behaviour is therefore
+// expressed as "handleMessage returns nil on every path" — malformed, invalid,
+// non-trade, handler-failure, and success — so a poison event can never wedge
+// the partition. These tests assert that contract directly against
+// handleMessage, plus the handler-invocation counts they exercised before.
 // ---------------------------------------------------------------------------
-
-type fakeSession struct {
-	ctx    context.Context
-	marked int
-}
-
-func (f *fakeSession) Claims() map[string][]int32               { return nil }
-func (f *fakeSession) MemberID() string                         { return "test-member" }
-func (f *fakeSession) GenerationID() int32                      { return 1 }
-func (f *fakeSession) MarkOffset(string, int32, int64, string)  {}
-func (f *fakeSession) Commit()                                  {}
-func (f *fakeSession) ResetOffset(string, int32, int64, string) {}
-func (f *fakeSession) MarkMessage(*sarama.ConsumerMessage, string) {
-	f.marked++
-}
-func (f *fakeSession) Context() context.Context { return f.ctx }
-
-type fakeClaim struct {
-	ch chan *sarama.ConsumerMessage
-}
-
-func (f *fakeClaim) Topic() string                            { return "trading.orders" }
-func (f *fakeClaim) Partition() int32                         { return 0 }
-func (f *fakeClaim) InitialOffset() int64                     { return 0 }
-func (f *fakeClaim) HighWaterMarkOffset() int64               { return 0 }
-func (f *fakeClaim) Messages() <-chan *sarama.ConsumerMessage { return f.ch }
 
 func msgBytes(t *testing.T, ev models.TradeEvent) []byte {
 	t.Helper()
@@ -67,22 +49,14 @@ func validTradeEvent() models.TradeEvent {
 	}
 }
 
-// runClaim feeds the given raw messages through ConsumeClaim and returns the
-// handler invocation count + how many messages were marked. The claim channel
-// is closed after feeding so ConsumeClaim returns cleanly.
-func runClaim(t *testing.T, h *consumerGroupHandler, raws [][]byte) *fakeSession {
-	t.Helper()
-	sess := &fakeSession{ctx: context.Background()}
-	claim := &fakeClaim{ch: make(chan *sarama.ConsumerMessage, len(raws)+1)}
-	for _, r := range raws {
-		claim.ch <- &sarama.ConsumerMessage{Value: r, Topic: "trading.orders"}
-	}
-	close(claim.ch) // ConsumeClaim returns nil when channel closes
-
-	if err := h.ConsumeClaim(sess, claim); err != nil {
-		t.Fatalf("ConsumeClaim: %v", err)
-	}
-	return sess
+// deliver runs a single raw payload through the consumer's handleMessage Handler
+// and returns its error. A nil return means the shared group would mark
+// (advance) the offset.
+func deliver(c *Consumer, raw []byte) error {
+	return c.handleMessage(context.Background(), &commonskafka.Message{
+		Topic: "trading.orders",
+		Value: raw,
+	})
 }
 
 func TestSetTradeHandler(t *testing.T) {
@@ -101,96 +75,87 @@ func TestSetTradeHandler(t *testing.T) {
 	}
 }
 
-func TestConsumeClaim_ValidTrade(t *testing.T) {
+func TestHandleMessage_ValidTrade(t *testing.T) {
 	var handled int
 	c := &Consumer{tradeHandler: func(context.Context, *models.TradeEvent) error {
 		handled++
 		return nil
 	}}
-	h := &consumerGroupHandler{consumer: c, ready: make(chan bool)}
 
-	sess := runClaim(t, h, [][]byte{msgBytes(t, validTradeEvent())})
+	if err := deliver(c, msgBytes(t, validTradeEvent())); err != nil {
+		t.Fatalf("handleMessage should return nil (mark) on success, got %v", err)
+	}
 	if handled != 1 {
 		t.Fatalf("handler called %d times, want 1", handled)
 	}
-	if sess.marked != 1 {
-		t.Fatalf("marked %d, want 1", sess.marked)
-	}
 }
 
-func TestConsumeClaim_MalformedJSON(t *testing.T) {
+func TestHandleMessage_MalformedJSON(t *testing.T) {
 	var handled int
 	c := &Consumer{tradeHandler: func(context.Context, *models.TradeEvent) error {
 		handled++
 		return nil
 	}}
-	h := &consumerGroupHandler{consumer: c, ready: make(chan bool)}
 
-	sess := runClaim(t, h, [][]byte{[]byte("{not valid json")})
+	if err := deliver(c, []byte("{not valid json")); err != nil {
+		t.Fatalf("malformed message should return nil (mark), got %v", err)
+	}
 	if handled != 0 {
 		t.Fatalf("handler should not be called for malformed JSON, got %d", handled)
 	}
-	if sess.marked != 1 {
-		t.Fatalf("malformed message should still be marked, got %d", sess.marked)
-	}
 }
 
-func TestConsumeClaim_InvalidEvent(t *testing.T) {
+func TestHandleMessage_InvalidEvent(t *testing.T) {
 	var handled int
 	c := &Consumer{tradeHandler: func(context.Context, *models.TradeEvent) error {
 		handled++
 		return nil
 	}}
-	h := &consumerGroupHandler{consumer: c, ready: make(chan bool)}
 
 	bad := validTradeEvent()
 	bad.Data.Side = "invalid-side" // fails ValidateTradeEvent
-	sess := runClaim(t, h, [][]byte{msgBytes(t, bad)})
+	if err := deliver(c, msgBytes(t, bad)); err != nil {
+		t.Fatalf("invalid message should return nil (mark), got %v", err)
+	}
 	if handled != 0 {
 		t.Fatalf("handler should not be called for invalid event, got %d", handled)
 	}
-	if sess.marked != 1 {
-		t.Fatalf("invalid message should still be marked, got %d", sess.marked)
-	}
 }
 
-func TestConsumeClaim_NonTradeEvent(t *testing.T) {
+func TestHandleMessage_NonTradeEvent(t *testing.T) {
 	var handled int
 	c := &Consumer{tradeHandler: func(context.Context, *models.TradeEvent) error {
 		handled++
 		return nil
 	}}
-	h := &consumerGroupHandler{consumer: c, ready: make(chan bool)}
 
 	other := validTradeEvent()
 	other.EventType = "SOMETHING_ELSE"
-	sess := runClaim(t, h, [][]byte{msgBytes(t, other)})
+	if err := deliver(c, msgBytes(t, other)); err != nil {
+		t.Fatalf("non-trade message should return nil (mark), got %v", err)
+	}
 	if handled != 0 {
 		t.Fatalf("handler should not be called for non-trade event, got %d", handled)
 	}
-	if sess.marked != 1 {
-		t.Fatalf("non-trade message should still be marked, got %d", sess.marked)
-	}
 }
 
-func TestConsumeClaim_HandlerError(t *testing.T) {
+func TestHandleMessage_HandlerError(t *testing.T) {
 	c := &Consumer{tradeHandler: func(context.Context, *models.TradeEvent) error {
 		return context.DeadlineExceeded
 	}}
-	h := &consumerGroupHandler{consumer: c, ready: make(chan bool)}
 
-	// On handler error the message is logged and STILL marked, so a poison
-	// event cannot be reprocessed forever and block the partition.
-	sess := runClaim(t, h, [][]byte{msgBytes(t, validTradeEvent())})
-	if sess.marked != 1 {
-		t.Fatalf("message should be marked on handler error to avoid infinite reprocessing, got %d", sess.marked)
+	// On handler error the message is logged and STILL marked (handleMessage
+	// returns nil), so a poison event cannot be reprocessed forever and block
+	// the partition. This is the mark-and-continue contract.
+	if err := deliver(c, msgBytes(t, validTradeEvent())); err != nil {
+		t.Fatalf("handler error must return nil (mark) to avoid infinite reprocessing, got %v", err)
 	}
 }
 
-func TestConsumeClaim_HandlerError_DoesNotBlockSubsequent(t *testing.T) {
+func TestHandleMessage_HandlerError_DoesNotBlockSubsequent(t *testing.T) {
 	// A failing message must not prevent the next message from being processed
-	// and marked. Before the fix, the failing message was never marked and the
-	// loop continued, which in real consumption re-delivers the same offset.
+	// and marked. Both messages return nil (mark); without that, the failing
+	// message's offset is never advanced and the partition re-delivers it.
 	var handled int
 	c := &Consumer{tradeHandler: func(_ context.Context, _ *models.TradeEvent) error {
 		handled++
@@ -199,61 +164,26 @@ func TestConsumeClaim_HandlerError_DoesNotBlockSubsequent(t *testing.T) {
 		}
 		return nil // second message succeeds
 	}}
-	h := &consumerGroupHandler{consumer: c, ready: make(chan bool)}
 
 	first := validTradeEvent()
 	second := validTradeEvent()
 	second.Data.OrderID = "o-2"
 
-	sess := runClaim(t, h, [][]byte{msgBytes(t, first), msgBytes(t, second)})
+	if err := deliver(c, msgBytes(t, first)); err != nil {
+		t.Fatalf("first (failing) message should return nil (mark), got %v", err)
+	}
+	if err := deliver(c, msgBytes(t, second)); err != nil {
+		t.Fatalf("second (succeeding) message should return nil (mark), got %v", err)
+	}
 	if handled != 2 {
 		t.Fatalf("both messages should be handled, got %d", handled)
 	}
-	if sess.marked != 2 {
-		t.Fatalf("both messages should be marked (failed + succeeded), got %d", sess.marked)
-	}
 }
 
-func TestConsumeClaim_NilHandler(t *testing.T) {
-	// With no handler, message is still marked (and ignored).
+func TestHandleMessage_NilHandler(t *testing.T) {
+	// With no handler, the message is still marked (return nil) and ignored.
 	c := &Consumer{}
-	h := &consumerGroupHandler{consumer: c, ready: make(chan bool)}
-	sess := runClaim(t, h, [][]byte{msgBytes(t, validTradeEvent())})
-	if sess.marked != 1 {
-		t.Fatalf("message should be marked even with nil handler, got %d", sess.marked)
-	}
-}
-
-func TestConsumeClaim_ContextCancelled(t *testing.T) {
-	c := &Consumer{}
-	h := &consumerGroupHandler{consumer: c, ready: make(chan bool)}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // already cancelled
-
-	sess := &fakeSession{ctx: ctx}
-	// Non-closed channel so the select falls through to ctx.Done().
-	claim := &fakeClaim{ch: make(chan *sarama.ConsumerMessage)}
-	if err := h.ConsumeClaim(sess, claim); err != nil {
-		t.Fatalf("ConsumeClaim with cancelled ctx: %v", err)
-	}
-}
-
-func TestConsumerGroupHandler_SetupCleanup(t *testing.T) {
-	ready := make(chan bool)
-	h := &consumerGroupHandler{consumer: &Consumer{}, ready: ready}
-
-	if err := h.Setup(nil); err != nil {
-		t.Fatalf("Setup: %v", err)
-	}
-	// Setup closes the ready channel.
-	select {
-	case <-ready:
-	default:
-		t.Fatal("Setup should close ready channel")
-	}
-
-	if err := h.Cleanup(nil); err != nil {
-		t.Fatalf("Cleanup: %v", err)
+	if err := deliver(c, msgBytes(t, validTradeEvent())); err != nil {
+		t.Fatalf("message should return nil (mark) even with nil handler, got %v", err)
 	}
 }
