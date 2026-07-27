@@ -31,6 +31,37 @@ type TradeData struct {
 	CreatedAt     string  `json:"created_at"`
 }
 
+// PositionsEvent represents a broker positions snapshot from Kafka
+// (trading.positions topic). The journal consumes it to reconcile its open
+// positions against the broker's actual holdings.
+type PositionsEvent struct {
+	EventType string             `json:"event_type"` // POSITIONS_SNAPSHOT
+	Source    string             `json:"source"`     // robinhood
+	Timestamp string             `json:"timestamp"`
+	Data      PositionsEventData `json:"data"`
+}
+
+// PositionsEventData contains the positions list and account balances from the
+// snapshot. Only Positions is required for reconciliation; the balance fields
+// mirror the producer's shape.
+type PositionsEventData struct {
+	Positions   []PositionData `json:"positions"`
+	BuyingPower string         `json:"buying_power"`
+	Cash        string         `json:"cash"`
+	TotalEquity string         `json:"total_equity"`
+}
+
+// PositionData represents a single broker holding in a positions snapshot. Only
+// Symbol is used by reconciliation; the remaining fields mirror the producer's
+// shape (see stock-service/internal/models).
+type PositionData struct {
+	Symbol          string `json:"symbol"`
+	Quantity        string `json:"quantity"`
+	AverageBuyPrice string `json:"average_buy_price"`
+	Equity          string `json:"equity"`
+	PercentChange   string `json:"percent_change"`
+}
+
 // Trade represents a trade stored in the database
 type Trade struct {
 	ID          int64     `json:"id"`

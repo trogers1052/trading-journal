@@ -17,6 +17,13 @@ var PositionsClosed = promauto.NewCounter(prometheus.CounterOpts{
 	Help: "Positions matched and closed.",
 })
 
+// PositionsReconciledClosed counts open positions closed by reconciliation
+// against a broker positions snapshot (symbols the broker no longer holds).
+var PositionsReconciledClosed = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "journal_positions_reconciled_closed_total",
+	Help: "Open positions closed by broker-snapshot reconciliation.",
+})
+
 // EntriesCreated counts journal entries written to the database.
 var EntriesCreated = promauto.NewCounter(prometheus.CounterOpts{
 	Name: "journal_entries_created_total",

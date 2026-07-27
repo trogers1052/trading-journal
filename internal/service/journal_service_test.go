@@ -344,6 +344,23 @@ func TestHandleTradeEvent_EmptyStringQuantity(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// HandlePositionsSnapshot — empty held-set safety guard (no repo required)
+// ---------------------------------------------------------------------------
+
+func TestHandlePositionsSnapshot_EmptyHeldSet_Skips(t *testing.T) {
+	// repo is nil: if the empty-set guard fails and the handler reaches the
+	// repository, it would panic on the nil dereference. A clean nil return
+	// proves the snapshot was skipped without ever calling the repo.
+	svc := &JournalService{}
+	if err := svc.HandlePositionsSnapshot(context.Background(), nil); err != nil {
+		t.Fatalf("empty held-set should skip and return nil, got: %v", err)
+	}
+	if err := svc.HandlePositionsSnapshot(context.Background(), []string{}); err != nil {
+		t.Fatalf("empty held-set slice should skip and return nil, got: %v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
 // PendingPositions queue management
 // ---------------------------------------------------------------------------
 
