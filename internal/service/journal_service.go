@@ -240,6 +240,37 @@ func (s *JournalService) handleSellTrade(trade *models.Trade) error {
 	return nil
 }
 
+// HandlePositionsSnapshot reconciles the journal's open positions against a
+// broker positions snapshot. heldSymbols is the set of symbols the broker
+// currently holds; every open journal position whose symbol is NOT held is
+// closed (see Repository.ReconcileClosePositionsNotHeld).
+//
+// SAFETY: an empty held-symbol set is never used to reconcile. A broker snapshot
+// that (erroneously) reports zero holdings must not close every open position —
+// we log a warning and skip.
+func (s *JournalService) HandlePositionsSnapshot(ctx context.Context, heldSymbols []string) error {
+	_ = ctx // reserved for future cancellation/timeout support
+
+	if len(heldSymbols) == 0 {
+		log.Println("WARNING: positions snapshot has empty held-symbol set — skipping reconciliation (never close all positions on an empty snapshot)")
+		return nil
+	}
+
+	closed, err := s.repo.ReconcileClosePositionsNotHeld(heldSymbols)
+	if err != nil {
+		return fmt.Errorf("failed to reconcile positions against snapshot: %w", err)
+	}
+
+	if closed > 0 {
+		metrics.PositionsReconciledClosed.Add(float64(closed))
+		log.Printf("Reconciled positions snapshot: closed %d stale open position(s) not held by broker (%d held symbols)", closed, len(heldSymbols))
+	} else {
+		log.Printf("Reconciled positions snapshot: no stale positions to close (%d held symbols)", len(heldSymbols))
+	}
+
+	return nil
+}
+
 // onJournalComplete is called when a journal entry is completed via Telegram
 func (s *JournalService) onJournalComplete(entry *models.JournalEntry) error {
 	if err := s.repo.InsertJournalEntry(entry); err != nil {

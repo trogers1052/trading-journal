@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -343,6 +344,79 @@ func TestService_HandleBuy_AddToExistingPosition(t *testing.T) {
 	pos, gErr := repo.GetOpenPosition("ADD")
 	if gErr != nil || pos == nil {
 		t.Fatalf("expected open position after add, err=%v", gErr)
+	}
+}
+
+// TestService_HandlePositionsSnapshot_ReconcilesNotHeld is an end-to-end test:
+// two open positions, a broker snapshot that holds only one, and the not-held
+// one is reconciled closed while the held one is left untouched. It exercises the
+// full path from HandlePositionsSnapshot through the repository's raw_trades
+// aggregation (the stock-service-owned table is created + seeded here).
+func TestService_HandlePositionsSnapshot_ReconcilesNotHeld(t *testing.T) {
+	pc := testkit.NewPostgresContainer(t)
+	repo, err := database.NewRepository(pc.ConnStr)
+	if err != nil {
+		t.Fatalf("NewRepository: %v", err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	// The postgres driver is registered via the database package's lib/pq import.
+	rawDB, err := sql.Open("postgres", pc.ConnStr)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = rawDB.Close() })
+	if _, err := rawDB.Exec(`
+		CREATE TABLE IF NOT EXISTS raw_trades (
+			id SERIAL PRIMARY KEY,
+			symbol VARCHAR(20) NOT NULL,
+			side VARCHAR(4) NOT NULL CHECK (side IN ('BUY','SELL')),
+			quantity NUMERIC NOT NULL,
+			price NUMERIC NOT NULL,
+			fees NUMERIC DEFAULT 0,
+			executed_at TIMESTAMP WITH TIME ZONE NOT NULL
+		)`); err != nil {
+		t.Fatalf("create raw_trades: %v", err)
+	}
+
+	svc := &JournalService{repo: repo, catchupMode: true}
+	ctx := context.Background()
+	at := time.Now().UTC()
+
+	// Open two positions: IAUM (broker still holds) and GONE (broker sold).
+	if err := svc.HandleTradeEvent(ctx, buyEvent("held-buy", "IAUM", "10", "48", at)); err != nil {
+		t.Fatalf("buy IAUM: %v", err)
+	}
+	if err := svc.HandleTradeEvent(ctx, buyEvent("gone-buy", "GONE", "10", "30", at)); err != nil {
+		t.Fatalf("buy GONE: %v", err)
+	}
+
+	// GONE fully exited in raw_trades → clean derive path.
+	if _, err := rawDB.Exec(
+		`INSERT INTO raw_trades (symbol, side, quantity, price, executed_at) VALUES
+		 ('GONE','BUY',10,30,$1), ('GONE','SELL',10,33,$2)`,
+		at, at.Add(48*time.Hour),
+	); err != nil {
+		t.Fatalf("seed raw_trades: %v", err)
+	}
+
+	// Broker snapshot: holds only IAUM.
+	if err := svc.HandlePositionsSnapshot(ctx, []string{"IAUM"}); err != nil {
+		t.Fatalf("HandlePositionsSnapshot: %v", err)
+	}
+
+	// IAUM must remain open (held).
+	if held, err := repo.GetOpenPosition("IAUM"); err != nil {
+		t.Fatalf("GetOpenPosition IAUM: %v", err)
+	} else if held == nil {
+		t.Fatal("IAUM should remain open — held symbols must not be touched")
+	}
+
+	// GONE must be reconciled closed (no longer open).
+	if goneOpen, err := repo.GetOpenPosition("GONE"); err != nil {
+		t.Fatalf("GetOpenPosition GONE: %v", err)
+	} else if goneOpen != nil {
+		t.Fatal("GONE should have been reconciled closed but is still open")
 	}
 }
 

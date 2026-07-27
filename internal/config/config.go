@@ -9,9 +9,10 @@ import (
 // Config holds all configuration for the trading journal service
 type Config struct {
 	// Kafka
-	KafkaBrokers       []string
-	KafkaConsumerGroup string
-	KafkaOrdersTopic   string // trading.orders from robinhood-sync
+	KafkaBrokers        []string
+	KafkaConsumerGroup  string
+	KafkaOrdersTopic    string // trading.orders from robinhood-sync
+	KafkaPositionsTopic string // trading.positions snapshot from robinhood-sync
 
 	// Database (PostgreSQL)
 	DBHost     string
@@ -40,9 +41,10 @@ func Load() (*Config, error) {
 		// StringSliceRaw preserves the original strings.Split semantics: no
 		// trimming, no dropping of empty elements, and the default returned
 		// verbatim when the variable is unset or empty.
-		KafkaBrokers:       env.StringSliceRaw("KAFKA_BROKERS", []string{"localhost:19092"}, ","),
-		KafkaConsumerGroup: env.String("KAFKA_CONSUMER_GROUP", "trading-journal"),
-		KafkaOrdersTopic:   env.String("KAFKA_ORDERS_TOPIC", "trading.orders"),
+		KafkaBrokers:        env.StringSliceRaw("KAFKA_BROKERS", []string{"localhost:19092"}, ","),
+		KafkaConsumerGroup:  env.String("KAFKA_CONSUMER_GROUP", "trading-journal"),
+		KafkaOrdersTopic:    env.String("KAFKA_ORDERS_TOPIC", "trading.orders"),
+		KafkaPositionsTopic: env.String("KAFKA_POSITIONS_TOPIC", "trading.positions"),
 
 		// Database
 		DBHost:     env.String("DB_HOST", "localhost"),

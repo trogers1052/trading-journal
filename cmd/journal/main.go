@@ -51,6 +51,7 @@ func main() {
 	log.Printf("Configuration loaded:")
 	log.Printf("  Kafka brokers: %v", cfg.KafkaBrokers)
 	log.Printf("  Orders topic: %s", cfg.KafkaOrdersTopic)
+	log.Printf("  Positions topic: %s", cfg.KafkaPositionsTopic)
 	log.Printf("  Database: %s@%s/%s", cfg.DBUser, cfg.DBHost, cfg.DBName)
 
 	// Connect to database
@@ -94,6 +95,20 @@ func main() {
 	// Set up trade handler
 	consumer.SetTradeHandler(journalService.HandleTradeEvent)
 
+	// Create Kafka positions consumer (broker snapshot reconciliation). It joins
+	// a dedicated consumer group and reads only live snapshots (newest offset).
+	positionsConsumer, err := kafka.NewPositionsConsumer(
+		cfg.KafkaBrokers,
+		cfg.KafkaConsumerGroup,
+		cfg.KafkaPositionsTopic,
+	)
+	if err != nil {
+		log.Fatalf("Failed to create Kafka positions consumer: %v", err)
+	}
+
+	// Set up positions snapshot handler (reconciles open positions vs. broker)
+	positionsConsumer.SetPositionsHandler(journalService.HandlePositionsSnapshot)
+
 	// Create context with cancellation — all long-running goroutines use this.
 	// The context is cancelled on SIGINT/SIGTERM (via SignalContext) or by the
 	// explicit cancel() below during graceful shutdown.
@@ -109,6 +124,11 @@ func main() {
 	// Start Kafka consumer
 	if err := consumer.Start(ctx); err != nil {
 		log.Fatalf("Failed to start Kafka consumer: %v", err)
+	}
+
+	// Start Kafka positions consumer
+	if err := positionsConsumer.Start(ctx); err != nil {
+		log.Fatalf("Failed to start Kafka positions consumer: %v", err)
 	}
 
 	log.Println("Trading journal service running...")
@@ -178,10 +198,14 @@ func main() {
 			log.Printf("Warning: health server shutdown error: %v", err)
 		}
 
-		// 2. Close Kafka consumer (waits for in-flight message processing).
+		// 2. Close Kafka consumers (waits for in-flight message processing).
 		log.Println("Closing Kafka consumer...")
 		if err := consumer.Close(); err != nil {
 			log.Printf("Warning: Kafka consumer close error: %v", err)
+		}
+		log.Println("Closing Kafka positions consumer...")
+		if err := positionsConsumer.Close(); err != nil {
+			log.Printf("Warning: Kafka positions consumer close error: %v", err)
 		}
 
 		// 3. Stop Telegram bot.

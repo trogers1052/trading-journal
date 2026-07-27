@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"time"
 
 	"github.com/lib/pq"
@@ -842,6 +843,209 @@ func (r *Repository) closePositionWithTx(tx *sql.Tx, positionID int64, exitTrade
 	)
 
 	return err
+}
+
+// reconcileExitAgg is the raw_trades aggregate for a single symbol used to
+// decide how a reconciled exit is priced.
+type reconcileExitAgg struct {
+	clean    bool         // fully exited with known sells: sell_count>0 AND buy_qty==sell_qty
+	wavgSell float64      // qty-weighted average sell price (valid only when hasWavg)
+	hasWavg  bool         // whether a weighted average sell price could be computed
+	lastSell sql.NullTime // most recent sell timestamp (NULL if no sells)
+}
+
+// ReconcileClosePositionsNotHeld closes every open journal_positions row whose
+// symbol is NOT in the broker's held-symbol set. It reconciles the journal
+// against the broker's actual holdings so positions whose closing sell was
+// missed on the trading.orders stream do not stay 'open' forever. Held symbols
+// (even with fragmented multi-lot open positions) are left completely untouched.
+//
+// SAFETY: an empty held-symbol set is a no-op (returns 0, nil). We never close
+// every open position based on a possibly-erroneous empty snapshot. This guard
+// also lives in the service layer; it is duplicated here as defense in depth.
+//
+// Exit pricing is HYBRID and per symbol, aggregated from the stock-service-owned
+// raw_trades table. NOTE: raw_trades stores side in UPPERCASE ('BUY'/'SELL'),
+// unlike journal_trades which uses lowercase ('buy'/'sell').
+//   - CLEAN (sell_count > 0 AND |buy_qty - sell_qty| < 1e-6): derive a real exit.
+//     exit_price = qty-weighted avg sell price, realized_pl = (wavg - entry)*qty
+//     per lot, realized_pl_pct = pl/(entry*qty)*100 (guarded), exit_date = last
+//     sell, holding_days computed.
+//   - NOT CLEAN: mark the row closed with exit_order_id='RECONCILED' but leave
+//     exit_price / realized_pl / realized_pl_pct NULL — never fabricate P&L.
+//     exit_date and holding_days are set only if the symbol has any sells.
+//
+// exit_order_id is always 'RECONCILED' so reconciled closes are distinguishable
+// from normal sell-driven closes. Everything runs in a single transaction.
+// Returns the number of open lots closed.
+func (r *Repository) ReconcileClosePositionsNotHeld(heldSymbols []string) (int, error) {
+	// SAFETY: never reconcile against an empty snapshot.
+	if len(heldSymbols) == 0 {
+		return 0, nil
+	}
+
+	start := time.Now()
+
+	tx, err := r.db.Begin()
+	if err != nil {
+		metrics.DBWriteErrors.Inc()
+		return 0, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// 1. Load all open positions whose symbol is NOT held. Read the full result
+	//    set into memory before issuing updates: lib/pq cannot interleave an open
+	//    result set with other queries on the same connection/transaction.
+	rows, err := tx.Query(
+		`SELECT id, symbol, entry_price, quantity, entry_date
+		 FROM journal_positions
+		 WHERE status = 'open' AND symbol <> ALL($1)`,
+		pq.Array(heldSymbols),
+	)
+	if err != nil {
+		metrics.DBWriteErrors.Inc()
+		return 0, fmt.Errorf("failed to query not-held open positions: %w", err)
+	}
+
+	type openLot struct {
+		id         int64
+		symbol     string
+		entryPrice float64
+		quantity   float64
+		entryDate  time.Time
+	}
+	var lots []openLot
+	for rows.Next() {
+		var l openLot
+		if err := rows.Scan(&l.id, &l.symbol, &l.entryPrice, &l.quantity, &l.entryDate); err != nil {
+			rows.Close()
+			metrics.DBWriteErrors.Inc()
+			return 0, fmt.Errorf("failed to scan open position: %w", err)
+		}
+		lots = append(lots, l)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		metrics.DBWriteErrors.Inc()
+		return 0, fmt.Errorf("error iterating open positions: %w", err)
+	}
+	rows.Close()
+
+	if len(lots) == 0 {
+		if err := tx.Commit(); err != nil {
+			metrics.DBWriteErrors.Inc()
+			return 0, fmt.Errorf("failed to commit (no-op) reconcile: %w", err)
+		}
+		return 0, nil
+	}
+
+	// 2. Aggregate raw_trades once per distinct not-held symbol.
+	aggCache := make(map[string]reconcileExitAgg)
+	for _, l := range lots {
+		if _, ok := aggCache[l.symbol]; ok {
+			continue
+		}
+		agg, err := reconcileAggregateRawTrades(tx, l.symbol)
+		if err != nil {
+			metrics.DBWriteErrors.Inc()
+			return 0, err
+		}
+		aggCache[l.symbol] = agg
+	}
+
+	// 3. Close each not-held open lot with the hybrid exit pricing.
+	const updateQuery = `
+		UPDATE journal_positions
+		SET exit_order_id = $1, exit_price = $2, exit_date = $3,
+		    realized_pl = $4, realized_pl_pct = $5, holding_days = $6, status = 'closed'
+		WHERE id = $7`
+
+	closed := 0
+	for _, l := range lots {
+		agg := aggCache[l.symbol]
+
+		var (
+			exitPrice     sql.NullFloat64
+			realizedPL    sql.NullFloat64
+			realizedPLPct sql.NullFloat64
+			exitDate      sql.NullTime
+			holdingDays   sql.NullInt64
+		)
+
+		if agg.clean && agg.hasWavg {
+			// Derive a real exit from the known sells.
+			exitPrice = sql.NullFloat64{Float64: agg.wavgSell, Valid: true}
+			exitDate = agg.lastSell // guaranteed non-NULL when sell_count > 0
+			pl := (agg.wavgSell - l.entryPrice) * l.quantity
+			realizedPL = sql.NullFloat64{Float64: pl, Valid: true}
+			cost := l.entryPrice * l.quantity
+			if cost != 0 { // guard divide-by-zero
+				realizedPLPct = sql.NullFloat64{Float64: pl / cost * 100, Valid: true}
+			}
+			if exitDate.Valid {
+				days := int64(exitDate.Time.Sub(l.entryDate).Hours() / 24)
+				holdingDays = sql.NullInt64{Int64: days, Valid: true}
+			}
+		} else {
+			// Not clean: mark closed, leave P&L NULL. Date it only if there is
+			// at least some sell activity to anchor the exit.
+			if agg.lastSell.Valid {
+				exitDate = agg.lastSell
+				days := int64(agg.lastSell.Time.Sub(l.entryDate).Hours() / 24)
+				holdingDays = sql.NullInt64{Int64: days, Valid: true}
+			}
+		}
+
+		if _, err := tx.Exec(updateQuery,
+			"RECONCILED", exitPrice, exitDate, realizedPL, realizedPLPct, holdingDays, l.id,
+		); err != nil {
+			metrics.DBWriteErrors.Inc()
+			return 0, fmt.Errorf("failed to close position %d (%s): %w", l.id, l.symbol, err)
+		}
+		closed++
+	}
+
+	if err := tx.Commit(); err != nil {
+		metrics.DBWriteErrors.Inc()
+		return 0, fmt.Errorf("failed to commit reconcile: %w", err)
+	}
+
+	metrics.DBWriteDuration.Observe(time.Since(start).Seconds())
+	return closed, nil
+}
+
+// reconcileAggregateRawTrades aggregates the stock-service-owned raw_trades
+// table for a single symbol to decide how to price a reconciled exit. raw_trades
+// stores side in UPPERCASE ('BUY'/'SELL').
+func reconcileAggregateRawTrades(tx *sql.Tx, symbol string) (reconcileExitAgg, error) {
+	var (
+		sellCount       int64
+		sellQty         float64
+		buyQty          float64
+		sumSellNotional sql.NullFloat64
+		lastSell        sql.NullTime
+	)
+	err := tx.QueryRow(`
+		SELECT
+			COUNT(*) FILTER (WHERE side = 'SELL'),
+			COALESCE(SUM(quantity) FILTER (WHERE side = 'SELL'), 0),
+			COALESCE(SUM(quantity) FILTER (WHERE side = 'BUY'), 0),
+			SUM(price * quantity) FILTER (WHERE side = 'SELL'),
+			MAX(executed_at) FILTER (WHERE side = 'SELL')
+		FROM raw_trades
+		WHERE symbol = $1
+	`, symbol).Scan(&sellCount, &sellQty, &buyQty, &sumSellNotional, &lastSell)
+	if err != nil {
+		return reconcileExitAgg{}, fmt.Errorf("failed to aggregate raw_trades for %s: %w", symbol, err)
+	}
+
+	agg := reconcileExitAgg{lastSell: lastSell}
+	agg.clean = sellCount > 0 && math.Abs(buyQty-sellQty) < 1e-6
+	if sellQty != 0 && sumSellNotional.Valid {
+		agg.wavgSell = sumSellNotional.Float64 / sellQty
+		agg.hasWavg = true
+	}
+	return agg, nil
 }
 
 // GetJournalStats returns statistics about journal entries
