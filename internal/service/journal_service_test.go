@@ -427,3 +427,22 @@ func TestPendingPositions_FIFO(t *testing.T) {
 		}
 	}
 }
+
+func TestIsRecentFill(t *testing.T) {
+	now := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		at   time.Time
+		want bool
+	}{
+		{"just now", now.Add(-time.Minute), true},
+		{"at the limit", now.Add(-notifyMaxAge), true},
+		{"backfilled from months ago", now.AddDate(0, -5, 0), false},
+		{"unknown time", time.Time{}, true},
+	}
+	for _, c := range cases {
+		if got := isRecentFill(c.at, now); got != c.want {
+			t.Errorf("%s: isRecentFill = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
