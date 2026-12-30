@@ -199,8 +199,19 @@ func (s *JournalService) handleSellTrade(trade *models.Trade) error {
 	}
 
 	if position == nil {
-		// No open position found - this could be a short or an untracked position
-		log.Printf("No open position found for %s, creating closed position record", trade.Symbol)
+		// No open position to close: the buy predates the journal, was lost
+		// in a sync outage, or its position was already closed by an earlier
+		// partial sell. The fill itself is still real, so record it unlinked
+		// (position_id NULL). Dropping it, as this path used to, left the
+		// fill history short of sells and every P&L built from it wrong.
+		if err := s.repo.InsertTrade(trade); err != nil {
+			if errors.Is(err, database.ErrDuplicateTrade) {
+				log.Printf("Trade %s already processed (concurrent insert), skipping", trade.OrderID)
+				return nil
+			}
+			return fmt.Errorf("failed to insert unmatched sell: %w", err)
+		}
+		log.Printf("No open position for %s; recorded sell %s unlinked", trade.Symbol, trade.OrderID)
 		return nil
 	}
 
@@ -224,8 +235,10 @@ func (s *JournalService) handleSellTrade(trade *models.Trade) error {
 	log.Printf("Closed position %d for %s (P&L: $%.2f)",
 		position.ID, trade.Symbol, *closedPosition.RealizedPL)
 
-	// Only send notifications if NOT in catchup mode (live trades only)
-	if !s.IsCatchupMode() {
+	// Only notify for live trades: not during startup replay, and not for
+	// old fills arriving late (a backfill after a sync outage), which would
+	// otherwise prompt for journal entries on months-old trades.
+	if !s.IsCatchupMode() && isRecentFill(trade.ExecutedAt, time.Now()) {
 		// Notify and start journal prompt for live trades
 		s.bot.SendPositionClosedNotification(closedPosition)
 
@@ -234,7 +247,7 @@ func (s *JournalService) handleSellTrade(trade *models.Trade) error {
 			s.bot.StartJournalPrompt(closedPosition)
 		})
 	} else {
-		log.Printf("Catchup mode: skipping notification for %s", trade.Symbol)
+		log.Printf("Catchup mode or late fill: skipping notification for %s", trade.Symbol)
 	}
 
 	return nil
@@ -323,4 +336,17 @@ func (s *JournalService) promptNextPendingPosition() {
 // GetStats returns journal statistics
 func (s *JournalService) GetStats() (map[string]interface{}, error) {
 	return s.repo.GetJournalStats()
+}
+
+// notifyMaxAge is how old a fill can be and still trigger a live
+// position-closed notification and journal prompt.
+const notifyMaxAge = 24 * time.Hour
+
+// isRecentFill reports whether a fill executed recently enough to notify on.
+// A zero time (unknown execution time) counts as recent.
+func isRecentFill(executedAt, now time.Time) bool {
+	if executedAt.IsZero() {
+		return true
+	}
+	return now.Sub(executedAt) <= notifyMaxAge
 }

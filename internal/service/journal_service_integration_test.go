@@ -162,13 +162,28 @@ func TestService_HandleTradeEvent_DuplicateSkipped(t *testing.T) {
 }
 
 func TestService_HandleTradeEvent_SellNoOpenPosition(t *testing.T) {
-	svc, _ := newDBService(t)
+	svc, repo := newDBService(t)
 	ctx := context.Background()
 	at := time.Now().UTC()
 
-	// Selling with no open position should be a logged no-op, not an error.
+	// Selling with no open position must not error, and must still record
+	// the fill (unlinked) so the trade history is complete.
 	if err := svc.HandleTradeEvent(ctx, sellEvent("svc-orphan-sell", "ORPH", "3", "50", at)); err != nil {
 		t.Fatalf("orphan sell should not error: %v", err)
+	}
+	got, err := repo.GetTradeByOrderID("svc-orphan-sell")
+	if err != nil {
+		t.Fatalf("GetTradeByOrderID: %v", err)
+	}
+	if got == nil {
+		t.Fatal("orphan sell was dropped; expected it recorded")
+	}
+	if got.Side != "sell" || got.PositionID != nil {
+		t.Fatalf("expected unlinked sell, got side=%s position_id=%v", got.Side, got.PositionID)
+	}
+	// Replaying the same sell is a no-op, not a second row or an error.
+	if err := svc.HandleTradeEvent(ctx, sellEvent("svc-orphan-sell", "ORPH", "3", "50", at)); err != nil {
+		t.Fatalf("replayed orphan sell should not error: %v", err)
 	}
 }
 
