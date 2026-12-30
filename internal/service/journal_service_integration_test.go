@@ -235,7 +235,7 @@ func TestService_CatchUpPendingJournals_WithPending(t *testing.T) {
 	}
 
 	// One pending position should be queued.
-	pending, err := repo.GetClosedPositionsWithoutJournal()
+	pending, err := repo.GetClosedPositionsWithoutJournal(time.Time{})
 	if err != nil {
 		t.Fatalf("GetClosedPositionsWithoutJournal: %v", err)
 	}
