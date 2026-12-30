@@ -269,16 +269,21 @@ func (s *JournalService) onJournalComplete(entry *models.JournalEntry) error {
 	return nil
 }
 
-// CatchUpPendingJournals finds all closed positions without journal entries and prompts for them
+// pendingJournalWindow bounds the startup journal catch-up to trades recent enough to
+// remember. Older closes (including fills backfilled after a sync outage) are not
+// prompted for: a reflection written months later is noise, and the queue never ends.
+const pendingJournalWindow = 30 * 24 * time.Hour
+
+// CatchUpPendingJournals finds recently closed positions without journal entries and prompts for them
 func (s *JournalService) CatchUpPendingJournals() error {
-	positions, err := s.repo.GetClosedPositionsWithoutJournal()
+	positions, err := s.repo.GetClosedPositionsWithoutJournal(time.Now().Add(-pendingJournalWindow))
 	if err != nil {
 		return fmt.Errorf("failed to get pending positions: %w", err)
 	}
 
 	if len(positions) == 0 {
 		log.Println("All positions have journal entries")
-		s.bot.SendMessage("✅ All trades have been journaled!")
+		s.bot.SendMessage("✅ All trades from the last 30 days have been journaled!")
 		return nil
 	}
 
@@ -292,7 +297,7 @@ func (s *JournalService) CatchUpPendingJournals() error {
 	metrics.PendingEntries.Set(float64(len(positions)))
 
 	// Send a simple count message, not the full list
-	s.bot.SendMessage(fmt.Sprintf("📋 You have %d trades pending journal entries. Let's go through them one at a time.", len(positions)))
+	s.bot.SendMessage(fmt.Sprintf("📋 You have %d trades from the last 30 days pending journal entries. Let's go through them one at a time.", len(positions)))
 
 	// Start with the first one after a delay
 	time.AfterFunc(2*time.Second, func() {

@@ -396,12 +396,31 @@ func TestRepository_GetClosedPositionsWithoutJournal(t *testing.T) {
 		t.Fatalf("journal2: %v", err)
 	}
 
-	pending, err := repo.GetClosedPositionsWithoutJournal()
+	// Closed WITHOUT journal, but months ago (e.g. backfilled after an outage)
+	old := at.AddDate(0, -6, 0)
+	buy3 := mustBuyTrade("cpwj-buy3", "CCC", 1, 10, 0, old)
+	pos3, err := repo.InsertTradeAndOpenPosition(buy3, nil)
+	if err != nil {
+		t.Fatalf("open3: %v", err)
+	}
+	if err := repo.InsertTradeAndClosePosition(mustSellTrade("cpwj-sell3", "CCC", 1, 11, 0, old.Add(time.Hour)), pos3.ID); err != nil {
+		t.Fatalf("close3: %v", err)
+	}
+
+	pending, err := repo.GetClosedPositionsWithoutJournal(at.AddDate(0, 0, -30))
 	if err != nil {
 		t.Fatalf("GetClosedPositionsWithoutJournal: %v", err)
 	}
 	if len(pending) != 1 || pending[0].ID != pos1.ID {
 		t.Fatalf("expected only pos1 pending, got %+v", pending)
+	}
+
+	all, err := repo.GetClosedPositionsWithoutJournal(time.Time{})
+	if err != nil {
+		t.Fatalf("GetClosedPositionsWithoutJournal(zero): %v", err)
+	}
+	if len(all) != 2 || all[0].ID != pos3.ID {
+		t.Fatalf("expected pos3 then pos1 with no bound, got %d rows", len(all))
 	}
 }
 

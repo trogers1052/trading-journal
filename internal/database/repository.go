@@ -433,18 +433,24 @@ func getPositionByIDTx(tx *sql.Tx, id int64) (*models.Position, error) {
 	return scanPositionByID(tx, id)
 }
 
-// GetClosedPositionsWithoutJournal returns closed positions that don't have journal entries
-func (r *Repository) GetClosedPositionsWithoutJournal() ([]*models.Position, error) {
+// GetClosedPositionsWithoutJournal returns closed positions without journal entries
+// whose exit is at or after since (the zero time means no lower bound).
+func (r *Repository) GetClosedPositionsWithoutJournal(since time.Time) ([]*models.Position, error) {
 	query := `
 		SELECT p.id, p.symbol, p.entry_order_id, p.exit_order_id, p.entry_price, p.exit_price,
 		       p.quantity, p.entry_date, p.exit_date, p.realized_pl, p.realized_pl_pct, p.holding_days, p.status, p.created_at
 		FROM journal_positions p
 		LEFT JOIN journal_entries j ON p.id = j.position_id
 		WHERE p.status = 'closed' AND j.id IS NULL
+		  AND ($1::timestamptz IS NULL OR p.exit_date >= $1)
 		ORDER BY p.exit_date ASC
 	`
 
-	rows, err := r.db.Query(query)
+	var sinceArg interface{}
+	if !since.IsZero() {
+		sinceArg = since
+	}
+	rows, err := r.db.Query(query, sinceArg)
 	if err != nil {
 		return nil, err
 	}
